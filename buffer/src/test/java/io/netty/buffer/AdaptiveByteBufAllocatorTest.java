@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import io.netty.buffer.AbstractByteBufTest.TestGatheringByteChannel;
 
 public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<AdaptiveByteBufAllocator> {
@@ -148,6 +149,37 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
         assertEquals(2 * usedHeapMemory, allocator.usedHeapMemory());
         while (!bufs.isEmpty()) {
             bufs.pop().release();
+        }
+    }
+
+    @Test
+    void buddyCacheShouldNotEvictChunksWithLiveBuffers() {
+        AdaptiveByteBufAllocator allocator = newAllocator(false);
+        int size = 32768;
+        ByteBuf probe = allocator.heapBuffer(size);
+        long chunkSize = allocator.usedHeapMemory();
+        probe.release();
+        int buffersPerChunk = (int) (chunkSize / size);
+        // In low-memory mode, buffers this large get one-off chunks and skip the buddy cache.
+        assumeTrue(buffersPerChunk > 1);
+        // Full chunks go to the shared cache with all their buffers live. The last one takes it over its cap.
+        int chunks = AdaptivePoolingAllocator.CHUNK_REUSE_QUEUE + 1;
+        List<ByteBuf> bufs = new ArrayList<ByteBuf>();
+        for (int i = 0; i < chunks * buffersPerChunk; i++) {
+            bufs.add(allocator.heapBuffer(size));
+        }
+        // An evicted chunk can't be reused, so its freed space would need a new chunk.
+        for (int i = 0; i < chunks; i++) {
+            bufs.set(i * buffersPerChunk, null).release();
+        }
+        for (int i = 0; i < chunks; i++) {
+            bufs.add(allocator.heapBuffer(size));
+        }
+        assertEquals(chunks * chunkSize, allocator.usedHeapMemory());
+        for (ByteBuf buf : bufs) {
+            if (buf != null) {
+                buf.release();
+            }
         }
     }
 
